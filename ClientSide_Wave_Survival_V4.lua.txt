@@ -1,0 +1,2116 @@
+--[[
+    CLIENT SIDE WAVE SURVIVAL
+    LocalScript -> StarterPlayer > StarterPlayerScripts
+
+    Features:
+    - Start menu inspired by the provided image
+    - Easy / Normal / Hard / Hell
+    - 5 waves per game
+    - Random and chasing client-side monsters
+    - Click / Tool swing / mobile ATTACK button damages nearby monsters
+    - Every kill gives Điểm
+    - Shop upgrades damage
+    - Different monster appearance by wave
+    - Fake local player HP
+    - All gameplay objects are created locally by this script
+    - V4: 4 maps, map unlock progression, 10% Set drop, Void SigmaGo Ultimate
+    - Skill menu has a dedicated X close button
+]]
+
+--========================================================
+-- SERVICES
+--========================================================
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+
+local Player = Players.LocalPlayer
+local PlayerGui = Player:WaitForChild("PlayerGui")
+
+--========================================================
+-- SETTINGS
+--========================================================
+
+local TOTAL_WAVES = 5
+local BASE_PLAYER_HP = 100
+local ATTACK_RANGE = 5
+local ATTACK_COOLDOWN = 0.24
+local HIT_FLASH_TIME = 0.08
+local RESPAWN_DELAY = 2
+local WAVE_DELAY = 2.2
+local TELEPORT_HEIGHT = 3000
+local SET_DROP_CHANCE = 10
+
+local MODES = {
+    Easy = {
+        Name = "EASY",
+        Description = "Quái chậm hơn và ít máu hơn",
+        CountMultiplier = 0.80,
+        HealthMultiplier = 0.70,
+        DamageMultiplier = 0.65,
+        SpeedMultiplier = 0.80,
+        CoinMultiplier = 0.85,
+    },
+
+    Normal = {
+        Name = "NORMAL",
+        Description = "Cân bằng để chơi bình thường",
+        CountMultiplier = 1.00,
+        HealthMultiplier = 1.00,
+        DamageMultiplier = 1.00,
+        SpeedMultiplier = 1.00,
+        CoinMultiplier = 1.00,
+    },
+
+    Hard = {
+        Name = "HARD",
+        Description = "Nhiều quái hơn, mạnh hơn",
+        CountMultiplier = 1.30,
+        HealthMultiplier = 1.45,
+        DamageMultiplier = 1.40,
+        SpeedMultiplier = 1.25,
+        CoinMultiplier = 1.65,
+    },
+
+    Hell = {
+        Name = "HELL",
+        Description = "Chế độ khó nhất",
+        CountMultiplier = 1.65,
+        HealthMultiplier = 2.20,
+        DamageMultiplier = 2.00,
+        SpeedMultiplier = 1.55,
+        CoinMultiplier = 2.50,
+    },
+}
+
+local WAVE_BASE = {
+    [1] = {Count = 8,  Health = 100, Damage = 10, Speed = 6.0, Coin = 10},
+    [2] = {Count = 11, Health = 145, Damage = 13, Speed = 7.0, Coin = 15},
+    [3] = {Count = 15, Health = 205, Damage = 17, Speed = 8.5, Coin = 22},
+    [4] = {Count = 19, Health = 285, Damage = 22, Speed = 10.0, Coin = 32},
+    [5] = {Count = 1,  Health = 1400,Damage = 38, Speed = 8.0, Coin = 180, Boss = true},
+}
+
+local MAPS = {
+    [1] = {Name = "SNOW", Description = "Snow Map", Difficulty = 1, BaseColor = Color3.fromRGB(205, 225, 245)},
+    [2] = {Name = "FOREST", Description = "Forest Map", Difficulty = 2, BaseColor = Color3.fromRGB(65, 135, 70)},
+    [3] = {Name = "MAGMA", Description = "Magma Map", Difficulty = 3, BaseColor = Color3.fromRGB(180, 65, 35)},
+    [4] = {Name = "VOID", Description = "Void Map", Difficulty = 4, BaseColor = Color3.fromRGB(35, 20, 55)},
+}
+
+local MAP_APPEARANCES = {
+    [1] = {Name = "SnowBeast", BodyColor = Color3.fromRGB(150, 205, 255), HeadColor = Color3.fromRGB(235, 250, 255), Material = Enum.Material.Ice, Shape = "Round"},
+    [2] = {Name = "ForestBeast", BodyColor = Color3.fromRGB(55, 145, 65), HeadColor = Color3.fromRGB(130, 220, 95), Material = Enum.Material.Grass, Shape = "Spikes"},
+    [3] = {Name = "MagmaBeast", BodyColor = Color3.fromRGB(255, 75, 30), HeadColor = Color3.fromRGB(255, 185, 55), Material = Enum.Material.Neon, Shape = "Spikes"},
+    [4] = {Name = "VoidBeast", BodyColor = Color3.fromRGB(75, 25, 120), HeadColor = Color3.fromRGB(190, 80, 255), Material = Enum.Material.Neon, Shape = "Void"},
+}
+
+local MAP_WAVE_MULTIPLIER = { [1] = 1, [2] = 1.45, [3] = 2.1, [4] = 3.2 }
+
+--========================================================
+-- GAME STATE
+--========================================================
+
+local State = {
+    Running = false,
+    Starting = false,
+    CurrentWave = 0,
+    SelectedMode = "Normal",
+    Coins = 0,
+    DamageLevel = 0,
+    Damage = 25,
+    PlayerHP = BASE_PLAYER_HP,
+    MaxPlayerHP = BASE_PLAYER_HP,
+    LastAttack = 0,
+    LastHit = 0,
+    WaveTransition = false,
+
+    -- Persistent progression
+    MaxHealthLevel = 0,
+    Inventory = {},
+    EquippedRelic = nil,
+    UnlockedSkills = {},
+    SkillCooldowns = {},
+    SkillBerserkUntil = 0,
+    CurrentMap = 1,
+    MapWins = { [1] = 0, [2] = 0, [3] = 0, [4] = 0 },
+    UnlockedMaps = { [1] = true, [2] = false, [3] = false, [4] = false },
+    ModeWins = {},
+    MapModeWins = {[1]={},[2]={},[3]={},[4]={}},
+    SetOwned = false,
+}
+
+local Mobs = {}
+local MobFolder
+local Character
+local PlayerRoot
+local Connections = {}
+
+--========================================================
+-- LOCAL PERSISTENCE
+--========================================================
+-- If readfile/writefile exist, progression survives rejoin on
+-- clients/executors that support local files. Otherwise this
+-- script still works but progression is session-only.
+
+local SAVE_FILE = "ClientSide_Wave_Survival_Save.json"
+local PersistenceAvailable = type(readfile) == "function"
+    and type(writefile) == "function"
+    and type(isfile) == "function"
+
+local DefaultSave = {
+    Version = 4, Coins = 0, DamageLevel = 0, Damage = 25, MaxHealthLevel = 0,
+    Inventory = {}, EquippedRelic = nil, UnlockedSkills = {},
+    CurrentMap = 1, MapWins = {[1]=0,[2]=0,[3]=0,[4]=0},
+    UnlockedMaps = {[1]=true,[2]=false,[3]=false,[4]=false}, ModeWins = {}, MapModeWins = {[1]={},[2]={},[3]={},[4]={}}, SetOwned = false,
+}
+
+-- IMPORTANT: update-safe persistence. New versions ADD fields; they never replace/delete
+-- existing player progress. Unknown fields from older/newer versions are also preserved.
+local function mergeDefaults(data, defaults)
+    data = type(data) == "table" and data or {}
+    for key, value in pairs(defaults) do
+        if data[key] == nil then
+            if type(value) == "table" then
+                data[key] = {}
+                mergeDefaults(data[key], value)
+            else
+                data[key] = value
+            end
+        elseif type(value) == "table" and type(data[key]) == "table" then
+            mergeDefaults(data[key], value)
+        end
+    end
+    return data
+end
+
+local function loadProgress()
+    if not PersistenceAvailable then return end
+    local ok, content = pcall(function() if isfile(SAVE_FILE) then return readfile(SAVE_FILE) end end)
+    if not ok or not content or content == "" then return end
+    local decodedOk, data = pcall(function() return HttpService:JSONDecode(content) end)
+    if not decodedOk or type(data) ~= "table" then return end
+    data = mergeDefaults(data, DefaultSave)
+    State.Coins = math.max(0, tonumber(data.Coins) or 0)
+    State.DamageLevel = math.max(0, tonumber(data.DamageLevel) or 0)
+    State.Damage = math.max(25, tonumber(data.Damage) or 25)
+    State.MaxHealthLevel = math.max(0, tonumber(data.MaxHealthLevel) or 0)
+    State.Inventory = type(data.Inventory) == "table" and data.Inventory or {}
+    State.EquippedRelic = data.EquippedRelic
+    State.UnlockedSkills = type(data.UnlockedSkills) == "table" and data.UnlockedSkills or {}
+    State.CurrentMap = math.clamp(tonumber(data.CurrentMap) or 1, 1, 4)
+    State.MapWins = type(data.MapWins) == "table" and data.MapWins or {[1]=0,[2]=0,[3]=0,[4]=0}
+    State.UnlockedMaps = type(data.UnlockedMaps) == "table" and data.UnlockedMaps or {[1]=true}
+    State.UnlockedMaps[1] = true
+    State.ModeWins = type(data.ModeWins) == "table" and data.ModeWins or {}
+    State.MapModeWins = type(data.MapModeWins) == "table" and data.MapModeWins or {[1]={},[2]={},[3]={},[4]={}}
+    State.SetOwned = data.SetOwned == true
+    if type(State.Inventory) == "table" then
+        for _, item in ipairs(State.Inventory) do if item == "Set" then State.SetOwned = true end end
+    end
+    for map = 2, 4 do
+        local completed = 0
+        local previousModes = State.MapModeWins[map - 1] or {}
+        for _, modeName in ipairs({"Easy", "Normal", "Hard", "Hell"}) do
+            if previousModes[modeName] == true then completed += 1 end
+        end
+        if completed >= 4 then State.UnlockedMaps[map] = true end
+    end
+end
+
+local function saveProgress()
+    if not PersistenceAvailable then return end
+    local data = {
+        Version = 4, Coins = State.Coins, DamageLevel = State.DamageLevel, Damage = State.Damage,
+        MaxHealthLevel = State.MaxHealthLevel, Inventory = State.Inventory, EquippedRelic = State.EquippedRelic,
+        UnlockedSkills = State.UnlockedSkills, CurrentMap = State.CurrentMap, MapWins = State.MapWins,
+        UnlockedMaps = State.UnlockedMaps, ModeWins = State.ModeWins, MapModeWins = State.MapModeWins, SetOwned = State.SetOwned,
+    }
+    pcall(function() writefile(SAVE_FILE, HttpService:JSONEncode(data)) end)
+end
+
+loadProgress()
+    if not PersistenceAvailable then
+        return
+    end
+
+    local ok, content = pcall(function()
+        if isfile(SAVE_FILE) then
+            return readfile(SAVE_FILE)
+        end
+        return nil
+    end)
+
+    if not ok or not content or content == "" then
+        return
+    end
+
+    local decodedOk, decoded = pcall(function()
+        return HttpService:JSONDecode(content)
+    end)
+
+    if not decodedOk then
+        return
+    end
+
+    local data = sanitizeSave(decoded)
+
+    State.Coins = tonumber(data.Coins) or 0
+    State.DamageLevel = tonumber(data.DamageLevel) or 0
+    State.Damage = tonumber(data.Damage) or 25
+    State.MaxHealthLevel = tonumber(data.MaxHealthLevel) or 0
+    State.Inventory = type(data.Inventory) == "table" and data.Inventory or {}
+    State.EquippedRelic = data.EquippedRelic
+    State.UnlockedSkills = type(data.UnlockedSkills) == "table" and data.UnlockedSkills or {}
+end
+
+local function saveProgress()
+    if not PersistenceAvailable then
+        return
+    end
+
+    local data = {
+        Version = 2,
+        Coins = State.Coins,
+        DamageLevel = State.DamageLevel,
+        Damage = State.Damage,
+        MaxHealthLevel = State.MaxHealthLevel,
+        Inventory = State.Inventory,
+        EquippedRelic = State.EquippedRelic,
+        UnlockedSkills = State.UnlockedSkills,
+    }
+
+    pcall(function()
+        writefile(SAVE_FILE, HttpService:JSONEncode(data))
+    end)
+end
+
+loadProgress()
+
+--========================================================
+-- RELIC / INVENTORY EFFECTS
+--========================================================
+
+local RELICS = {
+    Set = {
+        Id = "Set",
+        Name = "SET",
+        Chance = 10,
+        Description = "Trang bị: x1.5 Damage hiện tại và x2 Max HP",
+        DamageMultiplier = 1.5,
+        HealthMultiplier = 2,
+    },
+}
+
+local function hasInventoryItem(id)
+    for _, item in ipairs(State.Inventory) do
+        if item == id then
+            return true
+        end
+    end
+    return false
+end
+
+local function isRelicEquipped(id)
+    return State.EquippedRelic == id
+end
+
+local function getHealthUpgradeBase()
+    return BASE_PLAYER_HP + State.MaxHealthLevel * 25
+end
+
+local function getEffectiveMaxHealth()
+    local hp = getHealthUpgradeBase()
+
+    local relic = State.EquippedRelic and RELICS[State.EquippedRelic]
+    if relic then
+        hp *= relic.HealthMultiplier
+    end
+
+    return hp
+end
+
+local function getEffectiveDamage()
+    local damage = State.Damage
+
+    local relic = State.EquippedRelic and RELICS[State.EquippedRelic]
+    if relic then
+        damage *= relic.DamageMultiplier
+    end
+
+    if time() < (State.SkillBerserkUntil or 0) then
+        damage *= 2
+    end
+
+    return math.floor(damage + 0.5)
+end
+
+local function healthUpgradePrice()
+    return 45 + State.MaxHealthLevel * 55
+end
+
+--========================================================
+-- CLEAN OLD LOCAL OBJECTS
+--========================================================
+
+local oldFolder = Workspace:FindFirstChild("ClientSideSurvivalMobs")
+if oldFolder then
+    oldFolder:Destroy()
+end
+
+MobFolder = Instance.new("Folder")
+MobFolder.Name = "ClientSideSurvivalMobs"
+MobFolder.Parent = Workspace
+
+local oldGui = PlayerGui:FindFirstChild("ClientSideSurvivalGui")
+if oldGui then
+    oldGui:Destroy()
+end
+
+--========================================================
+-- HELPERS
+--========================================================
+
+local function disconnectAll()
+    for _, connection in ipairs(Connections) do
+        if connection then
+            connection:Disconnect()
+        end
+    end
+    table.clear(Connections)
+end
+
+local function getCharacter()
+    Character = Player.Character or Player.CharacterAdded:Wait()
+    PlayerRoot = Character:WaitForChild("HumanoidRootPart")
+end
+
+getCharacter()
+
+table.insert(Connections, Player.CharacterAdded:Connect(function(character)
+    Character = character
+    PlayerRoot = character:WaitForChild("HumanoidRootPart")
+end))
+
+local function round(number)
+    return math.floor(number + 0.5)
+end
+
+local function damageUpgradePrice()
+    return 35 + State.DamageLevel * 45
+end
+
+local function currentMode()
+    return MODES[State.SelectedMode]
+end
+
+local function clearMobs()
+    for i = #Mobs, 1, -1 do
+        local mob = Mobs[i]
+        if mob.Model then
+            mob.Model:Destroy()
+        end
+        table.remove(Mobs, i)
+    end
+end
+
+local function make(className, properties)
+    local object = Instance.new(className)
+    for property, value in pairs(properties or {}) do
+        object[property] = value
+    end
+    return object
+end
+
+local function corner(parent, radius)
+    make("UICorner", {
+        CornerRadius = UDim.new(0, radius or 10),
+        Parent = parent,
+    })
+end
+
+local function stroke(parent, color, thickness, transparency)
+    make("UIStroke", {
+        Color = color or Color3.fromRGB(255, 255, 255),
+        Thickness = thickness or 1,
+        Transparency = transparency or 0,
+        Parent = parent,
+    })
+end
+
+--========================================================
+-- GUI
+--========================================================
+
+local Gui = make("ScreenGui", {
+    Name = "ClientSideSurvivalGui",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    Parent = PlayerGui,
+})
+
+local function createText(parent, text, size, position, fontSize)
+    return make("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = size,
+        Position = position,
+        Text = text,
+        Font = Enum.Font.GothamBold,
+        TextColor3 = Color3.fromRGB(245, 245, 245),
+        TextScaled = false,
+        TextSize = fontSize or 18,
+        Parent = parent,
+    })
+end
+
+-- Main overlay/menu
+local MainMenu = make("Frame", {
+    Name = "MainMenu",
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = Color3.fromRGB(8, 10, 15),
+    BackgroundTransparency = 0.16,
+    BorderSizePixel = 0,
+    Parent = Gui,
+})
+
+local Back = make("Frame", {
+    Size = UDim2.new(0.92, 0, 0.76, 0),
+    Position = UDim2.new(0.04, 0, 0.12, 0),
+    BackgroundColor3 = Color3.fromRGB(18, 18, 23),
+    BackgroundTransparency = 0.06,
+    BorderSizePixel = 0,
+    Parent = MainMenu,
+})
+corner(Back, 16)
+stroke(Back, Color3.fromRGB(95, 105, 125), 2, 0.25)
+
+local Header = make("Frame", {
+    Size = UDim2.new(1, 0, 0, 80),
+    BackgroundColor3 = Color3.fromRGB(20, 24, 34),
+    BorderSizePixel = 0,
+    Parent = Back,
+})
+corner(Header, 16)
+
+local Title = createText(Header, "DUNGEON WAVE SURVIVAL", UDim2.new(0.65, 0, 1, 0), UDim2.new(0.03, 0, 0, 0), 26)
+Title.Font = Enum.Font.GothamBlack
+Title.TextXAlignment = Enum.TextXAlignment.Left
+
+local CoinTop = createText(Header, "ĐIỂM: 0", UDim2.new(0.30, 0, 1, 0), UDim2.new(0.68, 0, 0, 0), 20)
+CoinTop.TextXAlignment = Enum.TextXAlignment.Right
+
+-- Left mode panel
+local ModePanel = make("Frame", {
+    Size = UDim2.new(0.56, -20, 1, -105),
+    Position = UDim2.new(0.02, 0, 0, 92),
+    BackgroundColor3 = Color3.fromRGB(25, 28, 37),
+    BorderSizePixel = 0,
+    Parent = Back,
+})
+corner(ModePanel, 12)
+stroke(ModePanel, Color3.fromRGB(100, 110, 135), 1, 0.4)
+
+local ModeTitle = createText(ModePanel, "CHỌN MODE", UDim2.new(1, -30, 0, 45), UDim2.new(0, 15, 0, 8), 22)
+ModeTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local ModeDescription = createText(ModePanel, "", UDim2.new(1, -30, 0, 40), UDim2.new(0, 15, 0, 50), 14)
+ModeDescription.TextColor3 = Color3.fromRGB(180, 185, 200)
+ModeDescription.TextWrapped = true
+ModeDescription.TextXAlignment = Enum.TextXAlignment.Left
+
+local MapTitle = createText(ModePanel, "MAP", UDim2.new(1, -30, 0, 34), UDim2.new(0, 15, 0, 158), 20)
+MapTitle.TextXAlignment = Enum.TextXAlignment.Left
+local MapInfo = createText(ModePanel, "", UDim2.new(1, -30, 0, 80), UDim2.new(0, 15, 0, 192), 14)
+MapInfo.TextWrapped = true
+MapInfo.TextXAlignment = Enum.TextXAlignment.Left
+local MapButtons = {}
+local MapContainer = make("Frame", {Size=UDim2.new(1,-30,0,78),Position=UDim2.new(0,15,0,270),BackgroundTransparency=1,Parent=ModePanel})
+local MapLayout = make("UIGridLayout", {CellSize=UDim2.new(0,105,0,32),CellPadding=UDim2.new(0,8,0,8),FillDirectionMaxCells=2,Parent=MapContainer})
+for mapId=1,4 do
+    local b=make("TextButton",{BackgroundColor3=Color3.fromRGB(40,44,56),BorderSizePixel=0,Text=string.format("MAP %d",mapId),Font=Enum.Font.GothamBlack,TextColor3=Color3.fromRGB(220,225,235),TextSize=15,Parent=MapContainer})
+    corner(b,8); MapButtons[mapId]=b
+    b.MouseButton1Click:Connect(function()
+        if not State.Running and State.UnlockedMaps[mapId] then State.CurrentMap=mapId; updateHUD() end
+    end)
+end
+
+local ModeContainer = make("Frame", {
+    -- Compact mode buttons: roughly 3x smaller than the old large cards.
+    Size = UDim2.new(0, 230, 0, 78),
+    Position = UDim2.new(0.5, -115, 0, 100),
+    BackgroundTransparency = 1,
+    Parent = ModePanel,
+})
+
+local ModeLayout = make("UIGridLayout", {
+    -- Every mode follows the same exact size and spacing rule.
+    CellSize = UDim2.new(0, 105, 0, 32),
+    CellPadding = UDim2.new(0, 10, 0, 10),
+    FillDirectionMaxCells = 2,
+    HorizontalAlignment = Enum.HorizontalAlignment.Center,
+    VerticalAlignment = Enum.VerticalAlignment.Center,
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Parent = ModeContainer,
+})
+
+-- Right shop panel
+local ShopPanel = make("Frame", {
+    Size = UDim2.new(0.40, -15, 1, -105),
+    Position = UDim2.new(0.59, 0, 0, 92),
+    BackgroundColor3 = Color3.fromRGB(25, 28, 37),
+    BorderSizePixel = 0,
+    Parent = Back,
+})
+corner(ShopPanel, 12)
+stroke(ShopPanel, Color3.fromRGB(100, 110, 135), 1, 0.4)
+
+local ShopTitle = createText(ShopPanel, "SHOP", UDim2.new(1, -30, 0, 50), UDim2.new(0, 15, 0, 8), 24)
+ShopTitle.Font = Enum.Font.GothamBlack
+ShopTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local DamageCard = make("Frame", {
+    Size = UDim2.new(1, -30, 0, 150),
+    Position = UDim2.new(0, 15, 0, 70),
+    BackgroundColor3 = Color3.fromRGB(35, 40, 54),
+    BorderSizePixel = 0,
+    Parent = ShopPanel,
+})
+corner(DamageCard, 10)
+stroke(DamageCard, Color3.fromRGB(125, 145, 190), 1, 0.25)
+
+local DamageName = createText(DamageCard, "⚔ DAMAGE UPGRADE", UDim2.new(1, -20, 0, 35), UDim2.new(0, 10, 0, 8), 18)
+DamageName.TextXAlignment = Enum.TextXAlignment.Left
+
+local DamageInfo = createText(DamageCard, "", UDim2.new(1, -20, 0, 45), UDim2.new(0, 10, 0, 42), 16)
+DamageInfo.TextXAlignment = Enum.TextXAlignment.Left
+DamageInfo.TextColor3 = Color3.fromRGB(205, 215, 235)
+
+local UpgradeButton = make("TextButton", {
+    Size = UDim2.new(1, -20, 0, 42),
+    Position = UDim2.new(0, 10, 1, -52),
+    BackgroundColor3 = Color3.fromRGB(50, 115, 220),
+    BorderSizePixel = 0,
+    Text = "",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 17,
+    Parent = DamageCard,
+})
+corner(UpgradeButton, 9)
+
+local HealthCard = make("Frame", {
+    Size = UDim2.new(1, -30, 0, 135),
+    Position = UDim2.new(0, 15, 0, 235),
+    BackgroundColor3 = Color3.fromRGB(35, 40, 54),
+    BorderSizePixel = 0,
+    Parent = ShopPanel,
+})
+corner(HealthCard, 10)
+stroke(HealthCard, Color3.fromRGB(115, 190, 150), 1, 0.25)
+
+local HealthName = createText(HealthCard, "❤ MAX HP UPGRADE", UDim2.new(1, -20, 0, 32), UDim2.new(0, 10, 0, 6), 17)
+HealthName.TextXAlignment = Enum.TextXAlignment.Left
+
+local HealthInfo = createText(HealthCard, "", UDim2.new(1, -20, 0, 40), UDim2.new(0, 10, 0, 38), 15)
+HealthInfo.TextXAlignment = Enum.TextXAlignment.Left
+HealthInfo.TextColor3 = Color3.fromRGB(205, 235, 215)
+
+local HealthUpgradeButton = make("TextButton", {
+    Size = UDim2.new(1, -20, 0, 38),
+    Position = UDim2.new(0, 10, 1, -48),
+    BackgroundColor3 = Color3.fromRGB(55, 150, 100),
+    BorderSizePixel = 0,
+    Text = "",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 15,
+    Parent = HealthCard,
+})
+corner(HealthUpgradeButton, 9)
+
+local StartButton = make("TextButton", {
+    Size = UDim2.new(0.56, -30, 0, 58),
+    Position = UDim2.new(0.02, 0, 1, -75),
+    BackgroundColor3 = Color3.fromRGB(46, 155, 90),
+    BorderSizePixel = 0,
+    Text = "PLAY SOLO",
+    Font = Enum.Font.GothamBlack,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 22,
+    Parent = Back,
+})
+corner(StartButton, 12)
+stroke(StartButton, Color3.fromRGB(150, 255, 190), 1, 0.45)
+
+local Hint = createText(Back, "Swing / Click / ATTACK để đánh quái gần bạn", UDim2.new(0.40, -15, 0, 55), UDim2.new(0.59, 0, 1, -72), 14)
+Hint.TextWrapped = true
+Hint.TextColor3 = Color3.fromRGB(190, 195, 210)
+
+-- HUD
+local HUD = make("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    Visible = false,
+    Parent = Gui,
+})
+
+local WaveLabel = createText(HUD, "WAVE 0/5", UDim2.new(0, 280, 0, 50), UDim2.new(0.5, -140, 0, 20), 28)
+WaveLabel.Font = Enum.Font.GothamBlack
+WaveLabel.TextStrokeTransparency = 0.35
+
+local StatusLabel = createText(HUD, "", UDim2.new(0, 500, 0, 35), UDim2.new(0.5, -250, 0, 68), 18)
+StatusLabel.TextColor3 = Color3.fromRGB(255, 225, 110)
+StatusLabel.TextStrokeTransparency = 0.45
+
+local HPBack = make("Frame", {
+    -- HP moved away from the bottom controls.
+    Size = UDim2.new(0, 250, 0, 28),
+    Position = UDim2.new(0, 18, 0, 82),
+    BackgroundColor3 = Color3.fromRGB(25, 25, 30),
+    BorderSizePixel = 0,
+    Parent = HUD,
+})
+corner(HPBack, 9)
+
+local HPBar = make("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundColor3 = Color3.fromRGB(50, 215, 90),
+    BorderSizePixel = 0,
+    Parent = HPBack,
+})
+corner(HPBar, 9)
+
+local HPText = createText(HPBack, "HP 100 / 100", UDim2.fromScale(1, 1), UDim2.fromScale(0, 0), 16)
+HPText.TextStrokeTransparency = 0.2
+
+local HUDCoin = createText(HUD, "ĐIỂM: 0", UDim2.new(0, 220, 0, 42), UDim2.new(1, -235, 0, 15), 20)
+HUDCoin.TextXAlignment = Enum.TextXAlignment.Right
+
+local DamageHUD = createText(HUD, "DMG: 25", UDim2.new(0, 220, 0, 35), UDim2.new(1, -235, 0, 52), 16)
+DamageHUD.TextXAlignment = Enum.TextXAlignment.Right
+DamageHUD.TextColor3 = Color3.fromRGB(220, 225, 240)
+
+local AttackButton = make("TextButton", {
+    Size = UDim2.new(0, 125, 0, 125),
+    Position = UDim2.new(1, -145, 1, -155),
+    BackgroundColor3 = Color3.fromRGB(170, 55, 55),
+    BorderSizePixel = 0,
+    Text = "ATTACK",
+    Font = Enum.Font.GothamBlack,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 18,
+    Parent = HUD,
+})
+corner(AttackButton, 62)
+stroke(AttackButton, Color3.fromRGB(255, 180, 180), 2, 0.25)
+
+local ActionMenu = make("Frame", {
+    Size = UDim2.new(0, 390, 0, 42),
+    Position = UDim2.new(0, 18, 1, -62),
+    BackgroundTransparency = 1,
+    Parent = HUD,
+})
+
+local ActionMenuLayout = make("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    HorizontalAlignment = Enum.HorizontalAlignment.Left,
+    VerticalAlignment = Enum.VerticalAlignment.Center,
+    Padding = UDim.new(0, 10),
+    Parent = ActionMenu,
+})
+
+local OpenShopButton = make("TextButton", {
+    Size = UDim2.new(0, 120, 0, 42),
+    Position = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = Color3.fromRGB(45, 75, 140),
+    BorderSizePixel = 0,
+    Text = "SHOP",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 16,
+    Parent = ActionMenu,
+})
+corner(OpenShopButton, 10)
+
+local OpenInventoryButton = make("TextButton", {
+    Size = UDim2.new(0, 120, 0, 42),
+    Position = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = Color3.fromRGB(100, 70, 150),
+    BorderSizePixel = 0,
+    Text = "KHO",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 16,
+    Parent = ActionMenu,
+})
+corner(OpenInventoryButton, 10)
+
+local OpenSkillButton = make("TextButton", {
+    Size = UDim2.new(0, 120, 0, 42),
+    Position = UDim2.new(0, 0, 0, 0),
+    BackgroundColor3 = Color3.fromRGB(190, 100, 45),
+    BorderSizePixel = 0,
+    Text = "SKILL",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 16,
+    Parent = ActionMenu,
+})
+corner(OpenSkillButton, 10)
+
+-- Small in-game shop popup
+local GameShop = make("Frame", {
+    Size = UDim2.new(0, 320, 0, 190),
+    Position = UDim2.new(0.5, -160, 0.5, -95),
+    BackgroundColor3 = Color3.fromRGB(20, 23, 32),
+    BorderSizePixel = 0,
+    Visible = false,
+    Parent = HUD,
+})
+corner(GameShop, 14)
+stroke(GameShop, Color3.fromRGB(100, 130, 210), 2, 0.2)
+
+local GameShopTitle = createText(GameShop, "SHOP", UDim2.new(1, -50, 0, 45), UDim2.new(0, 15, 0, 5), 22)
+GameShopTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local CloseShop = make("TextButton", {
+    Size = UDim2.new(0, 38, 0, 38),
+    Position = UDim2.new(1, -48, 0, 5),
+    BackgroundColor3 = Color3.fromRGB(115, 45, 45),
+    BorderSizePixel = 0,
+    Text = "✕",
+    Font = Enum.Font.GothamBlack,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 18,
+    Parent = GameShop,
+})
+corner(CloseShop, 10)
+
+local GameShopInfo = createText(GameShop, "", UDim2.new(1, -30, 0, 70), UDim2.new(0, 15, 0, 52), 16)
+GameShopInfo.TextWrapped = true
+GameShopInfo.TextXAlignment = Enum.TextXAlignment.Left
+
+local GameUpgradeButton = make("TextButton", {
+    Size = UDim2.new(1, -30, 0, 48),
+    Position = UDim2.new(0, 15, 1, -62),
+    BackgroundColor3 = Color3.fromRGB(50, 115, 220),
+    BorderSizePixel = 0,
+    Text = "",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 16,
+    Parent = GameShop,
+})
+corner(GameUpgradeButton, 10)
+
+--========================================================
+-- INVENTORY / STORAGE
+--========================================================
+
+local InventoryFrame = make("Frame", {
+    Size = UDim2.new(0, 440, 0, 310),
+    Position = UDim2.new(0.5, -220, 0.5, -155),
+    BackgroundColor3 = Color3.fromRGB(22, 18, 35),
+    BorderSizePixel = 0,
+    Visible = false,
+    Parent = HUD,
+})
+corner(InventoryFrame, 14)
+stroke(InventoryFrame, Color3.fromRGB(150, 100, 220), 2, 0.2)
+
+local InventoryTitle = createText(InventoryFrame, "KHO LƯU TRỮ", UDim2.new(1, -55, 0, 45), UDim2.new(0, 15, 0, 5), 22)
+InventoryTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local CloseInventory = make("TextButton", {
+    Size = UDim2.new(0, 38, 0, 38),
+    Position = UDim2.new(1, -48, 0, 5),
+    BackgroundColor3 = Color3.fromRGB(115, 45, 45),
+    BorderSizePixel = 0,
+    Text = "X",
+    Font = Enum.Font.GothamBlack,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 18,
+    Parent = InventoryFrame,
+})
+corner(CloseInventory, 10)
+
+local InventoryChance = createText(InventoryFrame, "Mỗi lần WIN: 10% nhận SET", UDim2.new(1, -30, 0, 38), UDim2.new(0, 15, 0, 48), 14)
+InventoryChance.TextColor3 = Color3.fromRGB(235, 210, 120)
+InventoryChance.TextXAlignment = Enum.TextXAlignment.Left
+InventoryChance.TextWrapped = true
+
+local RelicCard = make("Frame", {
+    Size = UDim2.new(1, -30, 0, 145),
+    Position = UDim2.new(0, 15, 0, 100),
+    BackgroundColor3 = Color3.fromRGB(38, 31, 58),
+    BorderSizePixel = 0,
+    Parent = InventoryFrame,
+})
+corner(RelicCard, 12)
+stroke(RelicCard, Color3.fromRGB(175, 125, 255), 1, 0.2)
+
+local RelicName = createText(RelicCard, "🔮 SET", UDim2.new(1, -20, 0, 35), UDim2.new(0, 10, 0, 8), 19)
+RelicName.TextXAlignment = Enum.TextXAlignment.Left
+
+local RelicInfo = createText(RelicCard, "", UDim2.new(1, -20, 0, 50), UDim2.new(0, 10, 0, 42), 15)
+RelicInfo.TextWrapped = true
+RelicInfo.TextXAlignment = Enum.TextXAlignment.Left
+RelicInfo.TextColor3 = Color3.fromRGB(225, 215, 250)
+
+local EquipRelicButton = make("TextButton", {
+    Size = UDim2.new(0.55, 0, 0, 38),
+    Position = UDim2.new(0.225, 0, 1, -48),
+    BackgroundColor3 = Color3.fromRGB(105, 65, 185),
+    BorderSizePixel = 0,
+    Text = "LOCKED",
+    Font = Enum.Font.GothamBold,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 15,
+    Parent = RelicCard,
+})
+corner(EquipRelicButton, 9)
+
+--========================================================
+-- SKILL MENU
+--========================================================
+
+local SkillFrame = make("Frame", {
+    Size = UDim2.new(0, 520, 0, 430),
+    Position = UDim2.new(0.5, -260, 0.5, -215),
+    BackgroundColor3 = Color3.fromRGB(24, 24, 34),
+    BorderSizePixel = 0,
+    Visible = false,
+    Parent = HUD,
+})
+corner(SkillFrame, 14)
+stroke(SkillFrame, Color3.fromRGB(220, 140, 60), 2, 0.2)
+
+local SkillTitle = createText(SkillFrame, "SKILL MENU", UDim2.new(1, -55, 0, 45), UDim2.new(0, 15, 0, 5), 23)
+SkillTitle.TextXAlignment = Enum.TextXAlignment.Left
+
+local CloseSkill = make("TextButton", {
+    Size = UDim2.new(0, 38, 0, 38),
+    Position = UDim2.new(1, -48, 0, 5),
+    BackgroundColor3 = Color3.fromRGB(115, 45, 45),
+    BorderSizePixel = 0,
+    Text = "✕",
+    Font = Enum.Font.GothamBlack,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 18,
+    Parent = SkillFrame,
+})
+corner(CloseSkill, 10)
+
+local SkillList = make("ScrollingFrame", {
+    Size = UDim2.new(1, -20, 1, -62),
+    Position = UDim2.new(0, 10, 0, 52),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 6,
+    CanvasSize = UDim2.new(0, 0, 0, 0),
+    Parent = SkillFrame,
+})
+
+local SkillLayout = make("UIListLayout", {
+    Padding = UDim.new(0, 10),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+    Parent = SkillList,
+})
+
+local SKILLS = {
+    Berserk = {
+        Name = "BERSERK",
+        Cost = 150,
+        Cooldown = 35,
+        Description = "10 giây: Damage hiện tại x2",
+    },
+    Shockwave = {
+        Name = "SHOCKWAVE",
+        Cost = 250,
+        Cooldown = 18,
+        Description = "Đánh tất cả quái trong 12 studs với x3 Damage",
+    },
+    Heal = {
+        Name = "HEAL",
+        Cost = 180,
+        Cooldown = 25,
+        Description = "Hồi 50% Max HP",
+    },
+    Freeze = {
+        Name = "TIME FREEZE",
+        Cost = 350,
+        Cooldown = 32,
+        Description = "Đóng băng quái trong 6 giây",
+    },
+    Meteor = {
+        Name = "METEOR",
+        Cost = 500,
+        Cooldown = 45,
+        Description = "Damage lớn tất cả quái trong 18 studs",
+    },
+}
+
+local SkillButtons = {}
+
+for _, skillId in ipairs({"Berserk", "Shockwave", "Heal", "Freeze", "Meteor"}) do
+    local data = SKILLS[skillId]
+
+    local card = make("Frame", {
+        Size = UDim2.new(1, -8, 0, 82),
+        BackgroundColor3 = Color3.fromRGB(37, 39, 53),
+        BorderSizePixel = 0,
+        Parent = SkillList,
+    })
+    corner(card, 10)
+
+    local name = createText(card, data.Name, UDim2.new(0.52, 0, 0, 30), UDim2.new(0, 10, 0, 5), 16)
+    name.TextXAlignment = Enum.TextXAlignment.Left
+
+    local desc = createText(card, data.Description, UDim2.new(0.52, 0, 0, 40), UDim2.new(0, 10, 0, 32), 12)
+    desc.TextColor3 = Color3.fromRGB(190, 195, 210)
+    desc.TextWrapped = true
+    desc.TextXAlignment = Enum.TextXAlignment.Left
+
+    local button = make("TextButton", {
+        Size = UDim2.new(0.42, 0, 0, 52),
+        Position = UDim2.new(0.56, 0, 0.5, -26),
+        BackgroundColor3 = Color3.fromRGB(65, 95, 165),
+        BorderSizePixel = 0,
+        Text = "",
+        Font = Enum.Font.GothamBold,
+        TextColor3 = Color3.fromRGB(255, 255, 255),
+        TextSize = 13,
+        Parent = card,
+    })
+    corner(button, 9)
+
+    SkillButtons[skillId] = button
+end
+
+-- Result screen
+local ResultFrame = make("Frame", {
+    Size = UDim2.new(0, 450, 0, 260),
+    Position = UDim2.new(0.5, -225, 0.5, -130),
+    BackgroundColor3 = Color3.fromRGB(18, 20, 28),
+    BorderSizePixel = 0,
+    Visible = false,
+    Parent = Gui,
+})
+corner(ResultFrame, 16)
+stroke(ResultFrame, Color3.fromRGB(255, 215, 100), 2, 0.2)
+
+local ResultTitle = createText(ResultFrame, "", UDim2.new(1, -30, 0, 70), UDim2.new(0, 15, 0, 20), 30)
+ResultTitle.Font = Enum.Font.GothamBlack
+
+local ResultInfo = createText(ResultFrame, "", UDim2.new(1, -50, 0, 70), UDim2.new(0, 25, 0, 92), 18)
+ResultInfo.TextWrapped = true
+
+local ReturnButton = make("TextButton", {
+    Size = UDim2.new(0.7, 0, 0, 52),
+    Position = UDim2.new(0.15, 0, 1, -70),
+    BackgroundColor3 = Color3.fromRGB(45, 115, 220),
+    BorderSizePixel = 0,
+    Text = "RETURN TO MENU",
+    Font = Enum.Font.GothamBlack,
+    TextColor3 = Color3.fromRGB(255, 255, 255),
+    TextSize = 18,
+    Parent = ResultFrame,
+})
+corner(ReturnButton, 12)
+
+--========================================================
+-- UI UPDATE
+--========================================================
+
+local ModeButtons = {}
+
+local function updateShop()
+    local price = damageUpgradePrice()
+    local hpPrice = healthUpgradePrice()
+
+    DamageInfo.Text = string.format(
+        "Base Damage: %d\nLevel: %d\nEffective: %d",
+        State.Damage,
+        State.DamageLevel,
+        getEffectiveDamage()
+    )
+
+    UpgradeButton.Text = string.format(
+        "UPGRADE +10 DMG  |  %d ĐIỂM",
+        price
+    )
+
+    HealthInfo.Text = string.format(
+        "Base Max HP: %d\nEffective Max HP: %d\nLevel: %d",
+        getHealthUpgradeBase(),
+        getEffectiveMaxHealth(),
+        State.MaxHealthLevel
+    )
+
+    HealthUpgradeButton.Text = string.format(
+        "UPGRADE +25 HP  |  %d ĐIỂM",
+        hpPrice
+    )
+
+    GameShopInfo.Text = string.format(
+        "Damage: %d\nMax HP: %d\nDamage Upgrade: %d Điểm\nHP Upgrade: %d Điểm",
+        getEffectiveDamage(),
+        getEffectiveMaxHealth(),
+        price,
+        hpPrice
+    )
+
+    GameUpgradeButton.Text = string.format(
+        "MUA +10 DAMAGE - %d ĐIỂM",
+        price
+    )
+end
+
+local function updateHUD()
+    State.MaxPlayerHP = getEffectiveMaxHealth()
+    State.PlayerHP = math.clamp(State.PlayerHP, 0, State.MaxPlayerHP)
+
+    local hpPercent = math.clamp(State.PlayerHP / State.MaxPlayerHP, 0, 1)
+
+    HPBar.Size = UDim2.new(hpPercent, 0, 1, 0)
+    HPText.Text = string.format(
+        "HP %d / %d",
+        round(State.PlayerHP),
+        State.MaxPlayerHP
+    )
+
+    if hpPercent > 0.60 then
+        HPBar.BackgroundColor3 = Color3.fromRGB(50, 215, 90)
+    elseif hpPercent > 0.30 then
+        HPBar.BackgroundColor3 = Color3.fromRGB(245, 175, 45)
+    else
+        HPBar.BackgroundColor3 = Color3.fromRGB(230, 60, 60)
+    end
+
+    CoinTop.Text = "ĐIỂM: " .. State.Coins
+    HUDCoin.Text = "ĐIỂM: " .. State.Coins
+    DamageHUD.Text = "DMG: " .. getEffectiveDamage()
+    MapTitle.Text = "MAP " .. State.CurrentMap .. " • " .. MAPS[State.CurrentMap].Name
+    local nextRequirement = State.CurrentMap < 4 and string.format("Modes cleared: %d/4 • Next map unlocks after Easy + Normal + Hard + Hell", State.MapWins[State.CurrentMap] or 0) or "FINAL MAP • SIGMAGO CAN APPEAR"
+    MapInfo.Text = MAPS[State.CurrentMap].Description .. "\n" .. nextRequirement
+    for mapId, b in pairs(MapButtons) do
+        b.Text = State.UnlockedMaps[mapId] and ("MAP " .. mapId) or ("MAP " .. mapId .. " 🔒")
+        b.BackgroundColor3 = mapId == State.CurrentMap and Color3.fromRGB(55,115,220) or Color3.fromRGB(40,44,56)
+    end
+
+    WaveLabel.Text = string.format(
+        "%s  •  WAVE %d/%d",
+        MODES[State.SelectedMode].Name,
+        State.CurrentWave,
+        TOTAL_WAVES
+    )
+
+    updateShop()
+end
+
+local function selectMode(modeName)
+    State.SelectedMode = modeName
+
+    for name, button in pairs(ModeButtons) do
+        if name == modeName then
+            button.BackgroundColor3 = Color3.fromRGB(55, 115, 220)
+            button.TextColor3 = Color3.fromRGB(255, 255, 255)
+        else
+            button.BackgroundColor3 = Color3.fromRGB(40, 44, 56)
+            button.TextColor3 = Color3.fromRGB(210, 215, 225)
+        end
+    end
+
+    local data = MODES[modeName]
+    ModeDescription.Text = data.Description
+    updateHUD()
+end
+
+for _, modeName in ipairs({"Easy", "Normal", "Hard", "Hell"}) do
+    local button = make("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(40, 44, 56),
+        BorderSizePixel = 0,
+        Text = MODES[modeName].Name,
+        Font = Enum.Font.GothamBlack,
+        TextColor3 = Color3.fromRGB(220, 225, 235),
+        TextSize = 18,
+        Parent = ModeContainer,
+    })
+    corner(button, 10)
+    stroke(button, Color3.fromRGB(110, 120, 145), 1, 0.35)
+
+    ModeButtons[modeName] = button
+    button.MouseButton1Click:Connect(function()
+        if not State.Running then
+            selectMode(modeName)
+        end
+    end)
+end
+
+selectMode("Normal")
+updateHUD()
+
+--========================================================
+-- SHOP
+--========================================================
+
+local function buyDamage()
+    local price = damageUpgradePrice()
+
+    if State.Coins < price then
+        StatusLabel.Text = "KHÔNG ĐỦ ĐIỂM!"
+        return false
+    end
+
+    State.Coins -= price
+    State.DamageLevel += 1
+    State.Damage += 10
+
+    StatusLabel.Text = "DAMAGE +10!"
+    saveProgress()
+    updateHUD()
+    return true
+end
+
+local function buyHealth()
+    local price = healthUpgradePrice()
+
+    if State.Coins < price then
+        StatusLabel.Text = "KHÔNG ĐỦ ĐIỂM!"
+        return false
+    end
+
+    State.Coins -= price
+    State.MaxHealthLevel += 1
+
+    State.MaxPlayerHP = getEffectiveMaxHealth()
+    State.PlayerHP = math.min(State.MaxPlayerHP, State.PlayerHP + 25)
+
+    StatusLabel.Text = "MAX HP +25!"
+    saveProgress()
+    updateHUD()
+    return true
+end
+
+UpgradeButton.MouseButton1Click:Connect(buyDamage)
+GameUpgradeButton.MouseButton1Click:Connect(buyDamage)
+HealthUpgradeButton.MouseButton1Click:Connect(buyHealth)
+
+OpenShopButton.MouseButton1Click:Connect(function()
+    GameShop.Visible = not GameShop.Visible
+end)
+
+CloseShop.MouseButton1Click:Connect(function()
+    GameShop.Visible = false
+end)
+
+--========================================================
+-- INVENTORY / SKILL LOGIC
+--========================================================
+
+local function updateInventoryUI()
+    local relic = RELICS.Set
+    local owned = hasInventoryItem(relic.Id)
+    local equipped = isRelicEquipped(relic.Id)
+
+    RelicInfo.Text = relic.Description
+        .. "\nChance nhận sau khi WIN: "
+        .. relic.Chance
+        .. "%\n"
+        .. (owned and "ĐÃ NHẬN" or "CHƯA CÓ")
+
+    if not owned then
+        EquipRelicButton.Text = "LOCKED"
+        EquipRelicButton.BackgroundColor3 = Color3.fromRGB(75, 75, 85)
+    elseif equipped then
+        EquipRelicButton.Text = "UNEQUIP"
+        EquipRelicButton.BackgroundColor3 = Color3.fromRGB(125, 70, 200)
+    else
+        EquipRelicButton.Text = "EQUIP"
+        EquipRelicButton.BackgroundColor3 = Color3.fromRGB(75, 135, 90)
+    end
+end
+
+local function updateSkillUI()
+    for skillId, button in pairs(SkillButtons) do
+        local data = SKILLS[skillId]
+        local unlocked = State.UnlockedSkills[skillId] == true
+        local remaining = math.max(0, (State.SkillCooldowns[skillId] or 0) - time())
+
+        if not unlocked then
+            button.Text = "UNLOCK\n" .. data.Cost .. " ĐIỂM"
+            button.BackgroundColor3 = Color3.fromRGB(65, 95, 165)
+        elseif remaining > 0 then
+            button.Text = string.format("COOLDOWN\n%.1fs", remaining)
+            button.BackgroundColor3 = Color3.fromRGB(75, 75, 85)
+        else
+            button.Text = "USE\nCD " .. data.Cooldown .. "s"
+            button.BackgroundColor3 = Color3.fromRGB(180, 100, 45)
+        end
+    end
+end
+
+local function equipRelic()
+    local id = "Set"
+
+    if not hasInventoryItem(id) then
+        StatusLabel.Text = "CHƯA CÓ SET!"
+        return
+    end
+
+    if State.EquippedRelic == id then
+        State.EquippedRelic = nil
+        StatusLabel.Text = "UNEQUIPPED SET"
+    else
+        State.EquippedRelic = id
+        StatusLabel.Text = "SET EQUIPPED!"
+    end
+
+    State.MaxPlayerHP = getEffectiveMaxHealth()
+    State.PlayerHP = math.min(State.PlayerHP, State.MaxPlayerHP)
+    saveProgress()
+    updateInventoryUI()
+    updateHUD()
+end
+
+EquipRelicButton.MouseButton1Click:Connect(equipRelic)
+
+OpenInventoryButton.MouseButton1Click:Connect(function()
+    InventoryFrame.Visible = not InventoryFrame.Visible
+    SkillFrame.Visible = false
+    GameShop.Visible = false
+    updateInventoryUI()
+end)
+
+CloseInventory.MouseButton1Click:Connect(function()
+    InventoryFrame.Visible = false
+end)
+
+OpenSkillButton.MouseButton1Click:Connect(function()
+    -- Skill is its own menu. Opening it always closes the other popup menus.
+    SkillFrame.Visible = not SkillFrame.Visible
+    InventoryFrame.Visible = false
+    GameShop.Visible = false
+    updateSkillUI()
+end)
+
+CloseSkill.MouseButton1Click:Connect(function()
+    SkillFrame.Visible = false
+end)
+
+local function unlockOrUseSkill(skillId)
+    local data = SKILLS[skillId]
+
+    if not State.UnlockedSkills[skillId] then
+        if State.Coins < data.Cost then
+            StatusLabel.Text = "KHÔNG ĐỦ ĐIỂM!"
+            return
+        end
+
+        State.Coins -= data.Cost
+        State.UnlockedSkills[skillId] = true
+        saveProgress()
+        StatusLabel.Text = data.Name .. " UNLOCKED!"
+        updateHUD()
+        updateSkillUI()
+        return
+    end
+
+    local readyAt = State.SkillCooldowns[skillId] or 0
+    if time() < readyAt then
+        return
+    end
+
+    State.SkillCooldowns[skillId] = time() + data.Cooldown
+
+    if skillId == "Berserk" then
+        State.SkillBerserkUntil = time() + 10
+        StatusLabel.Text = "BERSERK: x2 DAMAGE!"
+
+    elseif skillId == "Shockwave" then
+        if PlayerRoot then
+            for i = #Mobs, 1, -1 do
+                local mob = Mobs[i]
+                if mob.Root and mob.Root.Parent then
+                    local distance = (PlayerRoot.Position - mob.Root.Position).Magnitude
+                    if distance <= 12 then
+                        local hitDamage = getEffectiveDamage() * 3
+                        mob.Health -= hitDamage
+                        mob.Health = math.max(0, mob.Health)
+                        mob.HealthText.Text = string.format("%d / %d", mob.Health, mob.MaxHealth)
+                        mob.HitFlash = 0.25
+
+                        if mob.Health <= 0 then
+                            rewardKill(mob)
+                            removeMob(mob)
+                        end
+                    end
+                end
+            end
+            if #Mobs == 0 then
+                task.spawn(completeWave)
+            end
+        end
+        StatusLabel.Text = "SHOCKWAVE!"
+
+    elseif skillId == "Heal" then
+        local healAmount = math.floor(State.MaxPlayerHP * 0.50)
+        State.PlayerHP = math.min(State.MaxPlayerHP, State.PlayerHP + healAmount)
+        StatusLabel.Text = "HEAL +" .. healAmount
+
+    elseif skillId == "Freeze" then
+        for _, mob in ipairs(Mobs) do
+            mob.FrozenUntil = time() + 6
+        end
+        StatusLabel.Text = "TIME FREEZE!"
+
+    elseif skillId == "Meteor" then
+        if PlayerRoot then
+            for i = #Mobs, 1, -1 do
+                local mob = Mobs[i]
+                if mob.Root and mob.Root.Parent then
+                    local distance = (PlayerRoot.Position - mob.Root.Position).Magnitude
+                    if distance <= 18 then
+                        local hitDamage = getEffectiveDamage() * 6
+                        mob.Health -= hitDamage
+                        mob.Health = math.max(0, mob.Health)
+                        mob.HealthText.Text = string.format("%d / %d", mob.Health, mob.MaxHealth)
+                        mob.HitFlash = 0.45
+
+                        if mob.Health <= 0 then
+                            rewardKill(mob)
+                            removeMob(mob)
+                        end
+                    end
+                end
+            end
+            if #Mobs == 0 then
+                task.spawn(completeWave)
+            end
+        end
+        StatusLabel.Text = "METEOR IMPACT!"
+    end
+
+    updateHUD()
+    updateSkillUI()
+end
+
+for skillId, button in pairs(SkillButtons) do
+    button.MouseButton1Click:Connect(function()
+        unlockOrUseSkill(skillId)
+    end)
+end
+
+--========================================================
+-- MOB CREATION
+--========================================================
+
+local function createMob(wave, index, spawnPosition, stats)
+    local appearance = MAP_APPEARANCES[State.CurrentMap]
+
+    local model = make("Model", {
+        Name = stats.SigmaGo and "SigmaGo" or string.format("%s_%d_%d", appearance.Name, wave, index),
+        Parent = MobFolder,
+    })
+
+    local root = make("Part", {
+        Name = "HumanoidRootPart",
+        Size = Vector3.new(2, 2, 2),
+        Anchored = true,
+        CanCollide = false,
+        Transparency = 1,
+        CFrame = CFrame.new(spawnPosition),
+        Parent = model,
+    })
+
+    local bodySize = stats.Boss and 8 or 3.3
+    local headSize = stats.Boss and 4.8 or 2.1
+
+    local body = make("Part", {
+        Name = "Body",
+        Size = Vector3.new(bodySize, bodySize, bodySize),
+        Anchored = true,
+        CanCollide = false,
+        Material = appearance.Material,
+        Color = appearance.BodyColor,
+        Shape = Enum.PartType.Ball,
+        CFrame = root.CFrame,
+        Parent = model,
+    })
+
+    local head = make("Part", {
+        Name = "Head",
+        Size = Vector3.new(headSize, headSize, headSize),
+        Anchored = true,
+        CanCollide = false,
+        Material = appearance.Material,
+        Color = appearance.HeadColor,
+        Shape = Enum.PartType.Ball,
+        CFrame = root.CFrame * CFrame.new(0, bodySize * 0.72, 0),
+        Parent = model,
+    })
+
+    -- Eyes
+    for side = -1, 1, 2 do
+        local eye = make("Part", {
+            Name = "Eye",
+            Shape = Enum.PartType.Ball,
+            Size = Vector3.new(stats.Boss and 0.85 or 0.38, stats.Boss and 0.85 or 0.38, stats.Boss and 0.85 or 0.38),
+            Anchored = true,
+            CanCollide = false,
+            Material = Enum.Material.Neon,
+            Color = Color3.fromRGB(255, 255, 255),
+            CFrame = head.CFrame * CFrame.new((stats.Boss and 1.1 or 0.45) * side, 0, -(stats.Boss and 1.9 or 0.9)),
+            Parent = model,
+        })
+    end
+
+    -- Extra appearance
+    if appearance.Shape == "Spikes" or appearance.Shape == "Boss" then
+        local spikeCount = appearance.Shape == "Boss" and 8 or 5
+        for spike = 1, spikeCount do
+            local angle = (math.pi * 2 / spikeCount) * spike
+            local offset = Vector3.new(math.cos(angle) * bodySize * 0.55, 0.2, math.sin(angle) * bodySize * 0.55)
+
+            make("Part", {
+                Name = "Spike",
+                Shape = Enum.PartType.Ball,
+                Size = Vector3.new(stats.Boss and 1.8 or 0.8, stats.Boss and 1.8 or 0.8, stats.Boss and 1.8 or 0.8),
+                Anchored = true,
+                CanCollide = false,
+                Material = Enum.Material.Neon,
+                Color = appearance.HeadColor,
+                CFrame = root.CFrame * CFrame.new(offset),
+                Parent = model,
+            })
+        end
+    end
+
+    local billboard = make("BillboardGui", {
+        Name = "HealthGui",
+        Size = UDim2.new(0, stats.Boss and 190 or 130, 0, 45),
+        StudsOffset = Vector3.new(0, stats.Boss and 6 or 3, 0),
+        AlwaysOnTop = true,
+        Parent = head,
+    })
+
+    local healthText = make("TextLabel", {
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        Text = string.format("%d / %d", stats.Health, stats.MaxHealth),
+        Font = Enum.Font.GothamBlack,
+        TextColor3 = stats.Boss and Color3.fromRGB(255, 80, 80) or Color3.fromRGB(255, 255, 255),
+        TextStrokeTransparency = 0,
+        TextScaled = true,
+        Parent = billboard,
+    })
+
+    local mob = {
+        Model = model,
+        Root = root,
+        Body = body,
+        Head = head,
+        HealthText = healthText,
+        Health = stats.Health,
+        MaxHealth = stats.MaxHealth,
+        Damage = stats.Damage,
+        Speed = stats.Speed,
+        Reward = stats.Reward,
+        Boss = stats.Boss,
+        SigmaGo = stats.SigmaGo,
+        VoidUltimateUntil = 0,
+        NextUltimate = time() + math.random(10,18),
+        FollowPlayer = stats.Boss or math.random() < 0.58,
+        MoveDirection = Vector3.new(0, 0, 0),
+        NextDirectionTime = 0,
+        Bob = math.random() * 6,
+        HitFlash = 0,
+    }
+
+    if mob.SigmaGo then
+        local sphere = make("Part", {Name="VoidSphere", Shape=Enum.PartType.Ball, Size=Vector3.new(22,22,22), Anchored=true, CanCollide=false, Transparency=0.55, Material=Enum.Material.Neon, Color=Color3.fromRGB(10,5,20), CFrame=root.CFrame, Parent=model})
+        mob.VoidSphere = sphere
+        mob.Health = math.max(mob.Health, 25000)
+        mob.MaxHealth = mob.Health
+        healthText.Text = string.format("SIGMAGO • %d / %d", mob.Health, mob.MaxHealth)
+    end
+
+    table.insert(Mobs, mob)
+    return mob
+end
+
+--========================================================
+-- WAVE
+--========================================================
+
+local function getWaveStats(wave)
+    local base = WAVE_BASE[wave]
+    local mode = currentMode()
+    local mapScale = MAP_WAVE_MULTIPLIER[State.CurrentMap] or 1
+
+    return {
+        Count = math.max(1, round(base.Count * mode.CountMultiplier)),
+        Health = round(base.Health * mode.HealthMultiplier * mapScale),
+        MaxHealth = round(base.Health * mode.HealthMultiplier * mapScale),
+        Damage = round(base.Damage * mode.DamageMultiplier * mapScale),
+        Speed = base.Speed * mode.SpeedMultiplier * (1 + (State.CurrentMap - 1) * 0.08),
+        Reward = round(base.Coin * mode.CoinMultiplier * mapScale),
+        Boss = base.Boss == true,
+        SigmaGo = State.CurrentMap == 4 and wave == 5,
+    }
+end
+
+local function spawnWave(wave)
+    if not PlayerRoot then
+        getCharacter()
+    end
+
+    local stats = getWaveStats(wave)
+    StatusLabel.Text = string.format("WAVE %d START!", wave)
+
+    for i = 1, stats.Count do
+        if not State.Running then
+            return
+        end
+
+        local angle = math.random() * math.pi * 2
+        local distance = stats.Boss and 35 or math.random(20, 55)
+
+        local spawnPosition = PlayerRoot.Position + Vector3.new(
+            math.cos(angle) * distance,
+            0,
+            math.sin(angle) * distance
+        )
+
+        local perMobStats = {
+            Health = stats.Health,
+            MaxHealth = stats.MaxHealth,
+            Damage = stats.Damage,
+            Speed = stats.Speed,
+            Reward = stats.Reward,
+            Boss = stats.Boss,
+            SigmaGo = stats.SigmaGo,
+        }
+
+        if stats.SigmaGo then
+            perMobStats.Health = math.max(perMobStats.Health, 25000)
+            perMobStats.MaxHealth = perMobStats.Health
+            perMobStats.Damage = math.max(perMobStats.Damage, 80)
+            perMobStats.Reward = math.max(perMobStats.Reward, 1000)
+        end
+
+        if not stats.Boss then
+            local variation = math.random(90, 110) / 100
+            perMobStats.Health = round(perMobStats.Health * variation)
+            perMobStats.MaxHealth = perMobStats.Health
+        end
+
+        createMob(wave, i, spawnPosition, perMobStats)
+        task.wait(stats.Boss and 0 or 0.06)
+    end
+
+    updateHUD()
+
+    task.delay(1, function()
+        if State.Running and #Mobs > 0 then
+            StatusLabel.Text = ""
+        end
+    end)
+end
+
+local function showResult(win)
+    if win then
+        local modeName = State.SelectedMode
+        State.ModeWins[modeName] = (tonumber(State.ModeWins[modeName]) or 0) + 1
+        State.MapModeWins[State.CurrentMap] = State.MapModeWins[State.CurrentMap] or {}
+        State.MapModeWins[State.CurrentMap][modeName] = true
+        local completedModes = 0
+        for _, requiredMode in ipairs({"Easy", "Normal", "Hard", "Hell"}) do
+            if State.MapModeWins[State.CurrentMap][requiredMode] == true then completedModes += 1 end
+        end
+        State.MapWins[State.CurrentMap] = math.max(tonumber(State.MapWins[State.CurrentMap]) or 0, completedModes)
+
+        if not hasInventoryItem("Set") and math.random(1,100) <= SET_DROP_CHANCE then
+            table.insert(State.Inventory, "Set")
+            State.SetOwned = true
+            StatusLabel.Text = "DROP: SET! (10%)"
+        end
+
+        local nextMap = State.CurrentMap + 1
+        if nextMap <= 4 and completedModes >= 4 then
+            State.UnlockedMaps[nextMap] = true
+            StatusLabel.Text = string.format("MAP %d UNLOCKED!", nextMap)
+        end
+        saveProgress()
+    end
+
+    State.Running = false
+    HUD.Visible = false
+    GameShop.Visible = false
+    clearMobs()
+
+    ResultFrame.Visible = true
+
+    if win then
+        ResultTitle.Text = "YOU WIN!"
+        ResultTitle.TextColor3 = Color3.fromRGB(255, 220, 90)
+        ResultInfo.Text = string.format(
+            "Bạn đã clear toàn bộ 5 wave ở Map %d (%s), mode %s.\nModes cleared: %d/4\nTổng Điểm còn lại: %d\nDamage cuối: %d",
+            State.CurrentMap,
+            MAPS[State.CurrentMap].Name,
+            MODES[State.SelectedMode].Name,
+            State.MapWins[State.CurrentMap] or 0,
+            State.Coins,
+            getEffectiveDamage()
+        )
+    else
+        ResultTitle.Text = "DEFEATED"
+        ResultTitle.TextColor3 = Color3.fromRGB(255, 85, 85)
+        ResultInfo.Text = "Bạn đã bị hạ. Quay lại menu để chơi lại!"
+    end
+end
+
+local function completeWave()
+    if State.WaveTransition or not State.Running then
+        return
+    end
+
+    State.WaveTransition = true
+
+    if State.CurrentWave >= TOTAL_WAVES then
+        StatusLabel.Text = "ALL WAVES CLEARED!"
+        task.wait(2)
+        showResult(true)
+        State.WaveTransition = false
+        return
+    end
+
+    StatusLabel.Text = "WAVE CLEARED!"
+    task.wait(WAVE_DELAY)
+
+    if State.Running then
+        State.CurrentWave += 1
+        updateHUD()
+        spawnWave(State.CurrentWave)
+    end
+
+    State.WaveTransition = false
+end
+
+--========================================================
+-- DAMAGE
+--========================================================
+
+local function rewardKill(mob)
+    State.Coins += mob.Reward
+    saveProgress()
+    StatusLabel.Text = "+" .. mob.Reward .. " ĐIỂM"
+    updateHUD()
+
+    task.delay(0.55, function()
+        if State.Running and #Mobs > 0 and StatusLabel.Text:find("ĐIỂM") then
+            StatusLabel.Text = ""
+        end
+    end)
+end
+
+local function removeMob(mob)
+    for i = #Mobs, 1, -1 do
+        if Mobs[i] == mob then
+            table.remove(Mobs, i)
+            break
+        end
+    end
+
+    if mob.Model then
+        mob.Model:Destroy()
+    end
+end
+
+local function damageMob(mob)
+    if not State.Running then
+        return
+    end
+
+    if not mob.Model or not mob.Model.Parent then
+        return
+    end
+
+    mob.Health -= getEffectiveDamage()
+    mob.Health = math.max(0, mob.Health)
+    mob.HealthText.Text = string.format("%d / %d", mob.Health, mob.MaxHealth)
+
+    mob.HitFlash = HIT_FLASH_TIME
+
+    if mob.Health <= 0 then
+        rewardKill(mob)
+        removeMob(mob)
+
+        if #Mobs == 0 then
+            task.spawn(completeWave)
+        end
+    end
+end
+
+local function swingAttack()
+    if not State.Running or not PlayerRoot then
+        return
+    end
+
+    local now = time()
+    if now - State.LastAttack < ATTACK_COOLDOWN then
+        return
+    end
+
+    State.LastAttack = now
+
+    for i = #Mobs, 1, -1 do
+        local mob = Mobs[i]
+        if mob.Root and mob.Root.Parent then
+            local distance = (PlayerRoot.Position - mob.Root.Position).Magnitude
+            local allowedRange = ATTACK_RANGE + (mob.Boss and 1.5 or 0)
+
+            if distance <= allowedRange then
+                damageMob(mob)
+            end
+        end
+    end
+end
+
+local function damagePlayer(amount)
+    if not State.Running then
+        return
+    end
+
+    local now = time()
+    if now - State.LastHit < 0.70 then
+        return
+    end
+
+    State.LastHit = now
+    State.PlayerHP = math.max(0, State.PlayerHP - amount)
+    updateHUD()
+
+    if State.PlayerHP <= 0 then
+        StatusLabel.Text = "YOU DIED!"
+        task.wait(RESPAWN_DELAY)
+
+        -- Restart current wave
+        clearMobs()
+        State.PlayerHP = State.MaxPlayerHP
+        State.LastHit = 0
+        updateHUD()
+
+        if State.Running then
+            StatusLabel.Text = "RESTARTING WAVE..."
+            task.wait(1)
+            spawnWave(State.CurrentWave)
+        end
+    end
+end
+
+--========================================================
+-- MOB AI
+--========================================================
+
+table.insert(Connections, RunService.RenderStepped:Connect(function(dt)
+    if not State.Running or not PlayerRoot then
+        return
+    end
+
+    for i = #Mobs, 1, -1 do
+        local mob = Mobs[i]
+
+        if not mob.Root or not mob.Root.Parent then
+            table.remove(Mobs, i)
+            continue
+        end
+
+        local position = mob.Root.Position
+        local moveDirection
+
+        if mob.FrozenUntil and time() < mob.FrozenUntil then
+            moveDirection = Vector3.zero
+        elseif mob.FollowPlayer then
+            local offset = PlayerRoot.Position - position
+            local flat = Vector3.new(offset.X, 0, offset.Z)
+
+            if flat.Magnitude > 0.001 then
+                moveDirection = flat.Unit
+            else
+                moveDirection = Vector3.zero
+            end
+        else
+            if time() >= mob.NextDirectionTime then
+                mob.NextDirectionTime = time() + math.random(8, 20) / 10
+
+                local randomDirection = Vector3.new(
+                    math.random(-100, 100),
+                    0,
+                    math.random(-100, 100)
+                )
+
+                if randomDirection.Magnitude > 0 then
+                    mob.MoveDirection = randomDirection.Unit
+                end
+
+                -- Random mobs occasionally switch to chasing
+                if math.random() < 0.18 then
+                    mob.FollowPlayer = true
+                end
+            end
+
+            moveDirection = mob.MoveDirection
+        end
+
+        -- Random mobs that wander too far are redirected
+        if not mob.FollowPlayer and (position - PlayerRoot.Position).Magnitude > 40 then
+            local toward = PlayerRoot.Position - position
+            moveDirection = Vector3.new(toward.X, 0, toward.Z).Unit
+        end
+
+        local newPosition = position + moveDirection * mob.Speed * dt
+        newPosition = Vector3.new(newPosition.X, PlayerRoot.Position.Y, newPosition.Z)
+
+        local lookCFrame
+        if moveDirection.Magnitude > 0.001 then
+            lookCFrame = CFrame.lookAt(newPosition, newPosition + moveDirection)
+        else
+            lookCFrame = CFrame.new(newPosition)
+        end
+
+        mob.Root.CFrame = lookCFrame
+
+        local bobOffset = math.sin(time() * 3 + mob.Bob) * 0.12
+
+        mob.Body.CFrame = lookCFrame * CFrame.new(0, bobOffset, 0)
+        mob.Head.CFrame = lookCFrame * CFrame.new(0, mob.Body.Size.Y * 0.72 + bobOffset, 0)
+
+        -- Move all visual extras with body
+        for _, child in ipairs(mob.Model:GetChildren()) do
+            if child:IsA("BasePart") and child ~= mob.Root and child ~= mob.Body and child ~= mob.Head then
+                if child.Name == "Eye" or child.Name == "Spike" then
+                    -- approximate orbit/attachment from the current model center
+                    local relative = child.Position - position
+                    if child.Name == "Spike" then
+                        local localOffset = lookCFrame:VectorToObjectSpace(relative)
+                        child.CFrame = lookCFrame * CFrame.new(localOffset)
+                    end
+                end
+            end
+        end
+
+        -- Reposition eyes by simple local offsets
+        local eyeIndex = 0
+        for _, child in ipairs(mob.Model:GetChildren()) do
+            if child:IsA("BasePart") and child.Name == "Eye" then
+                eyeIndex += 1
+                local side = eyeIndex == 1 and -1 or 1
+                local scale = mob.Boss and 1.1 or 0.45
+                local front = mob.Boss and 1.9 or 0.9
+                child.CFrame = mob.Head.CFrame * CFrame.new(scale * side, 0, -front)
+            end
+        end
+
+        if mob.HitFlash > 0 then
+            mob.HitFlash -= dt
+            mob.Body.Color = Color3.fromRGB(255, 255, 255)
+        else
+            mob.Body.Color = MAP_APPEARANCES[State.CurrentMap].BodyColor
+        end
+
+        if mob.SigmaGo then
+            if time() >= mob.NextUltimate and time() >= mob.VoidUltimateUntil then
+                mob.VoidUltimateUntil = time() + 8
+                mob.NextUltimate = time() + 18
+                StatusLabel.Text = "SIGMAGO: ULTIMATE VOID!"
+            end
+            local active = time() < mob.VoidUltimateUntil
+            if mob.VoidSphere then
+                mob.VoidSphere.CFrame = CFrame.new(newPosition)
+                mob.VoidSphere.Transparency = active and 0.28 or 0.75
+            end
+            if active then
+                -- Void Ultimate drains 1 HP/s and doubles SigmaGo stats.
+                State.PlayerHP = math.max(0, State.PlayerHP - dt)
+                updateHUD()
+            end
+        end
+
+        local distance = (PlayerRoot.Position - newPosition).Magnitude
+        local touchRange = mob.Boss and 5.0 or 3.2
+
+        if distance <= touchRange then
+            local contactDamage = mob.Damage
+            if mob.SigmaGo and time() < mob.VoidUltimateUntil then contactDamage *= 2 end
+            damagePlayer(contactDamage)
+        end
+    end
+end))
+
+--========================================================
+-- INPUT
+--========================================================
+
+table.insert(Connections, UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then
+        return
+    end
+
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        swingAttack()
+    end
+
+    if input.KeyCode == Enum.KeyCode.F or input.KeyCode == Enum.KeyCode.ButtonR2 then
+        swingAttack()
+    end
+end))
+
+AttackButton.MouseButton1Click:Connect(swingAttack)
+
+local function connectTool(tool)
+    if not tool:IsA("Tool") then
+        return
+    end
+
+    tool.Activated:Connect(swingAttack)
+end
+
+local function connectCharacterTools(character)
+    for _, child in ipairs(character:GetChildren()) do
+        connectTool(child)
+    end
+
+    character.ChildAdded:Connect(connectTool)
+end
+
+if Player.Character then
+    connectCharacterTools(Player.Character)
+end
+
+table.insert(Connections, Player.CharacterAdded:Connect(function(character)
+    task.wait()
+    connectCharacterTools(character)
+end))
+
+--========================================================
+-- START / RETURN
+--========================================================
+
+local function buildMap(mapId)
+    local folderName = "ClientSideMap_" .. mapId
+    local old = Workspace:FindFirstChild(folderName)
+    if old then old:Destroy() end
+    local folder = Instance.new("Folder")
+    folder.Name = folderName
+    folder.Parent = Workspace
+    local baseSize = 260 + mapId * 40
+    local floor = Instance.new("Part")
+    floor.Name = MAPS[mapId].Name .. "Arena"
+    floor.Size = Vector3.new(baseSize, 4, baseSize)
+    floor.Anchored = true
+    floor.CanCollide = true
+    floor.Material = mapId == 1 and Enum.Material.Snow or mapId == 2 and Enum.Material.Grass or mapId == 3 and Enum.Material.Basalt or Enum.Material.SmoothPlastic
+    floor.Color = MAPS[mapId].BaseColor
+    floor.Position = Vector3.new(0, TELEPORT_HEIGHT - 8, 0)
+    floor.Parent = folder
+    if mapId == 4 then
+        local lighting = game:GetService("Lighting")
+        lighting.FogEnd = 450
+        lighting.FogStart = 40
+    end
+    return floor
+end
+
+local function teleportToMap()
+    getCharacter()
+    local floor = buildMap(State.CurrentMap)
+    local target = floor.Position + Vector3.new(0, 8, 0)
+    if PlayerRoot then PlayerRoot.CFrame = CFrame.new(target) end
+end
+
+local function resetRunState()
+    clearMobs()
+
+    State.Running = true
+    State.CurrentWave = 1
+    State.MaxPlayerHP = getEffectiveMaxHealth()
+    State.PlayerHP = State.MaxPlayerHP
+    State.LastAttack = 0
+    State.LastHit = 0
+    State.WaveTransition = false
+
+    updateHUD()
+end
+
+StartButton.MouseButton1Click:Connect(function()
+    if State.Starting or State.Running then
+        return
+    end
+
+    State.Starting = true
+    MainMenu.Visible = false
+    ResultFrame.Visible = false
+    HUD.Visible = true
+    GameShop.Visible = false
+
+    resetRunState()
+    teleportToMap()
+    StatusLabel.Text = string.format("MAP %d • %s • PREPARE...", State.CurrentMap, MAPS[State.CurrentMap].Name)
+
+    task.wait(1.5)
+
+    if State.Running then
+        spawnWave(State.CurrentWave)
+    end
+
+    State.Starting = false
+end)
+
+ReturnButton.MouseButton1Click:Connect(function()
+    ResultFrame.Visible = false
+    HUD.Visible = false
+    MainMenu.Visible = true
+    GameShop.Visible = false
+
+    State.Running = false
+    clearMobs()
+
+    State.CurrentWave = 0
+    State.MaxPlayerHP = getEffectiveMaxHealth()
+    State.PlayerHP = State.MaxPlayerHP
+    updateHUD()
+end)
+
+--========================================================
+-- FINAL INITIAL STATE
+--========================================================
+
+State.MaxPlayerHP = getEffectiveMaxHealth()
+State.PlayerHP = State.MaxPlayerHP
+
+MainMenu.Visible = true
+HUD.Visible = false
+ResultFrame.Visible = false
+GameShop.Visible = false
+InventoryFrame.Visible = false
+SkillFrame.Visible = false
+
+updateInventoryUI()
+updateSkillUI()
+updateHUD()
+
+-- Keep skill cooldown labels fresh while the menu is open.
+task.spawn(function()
+    while Gui.Parent do
+        task.wait(0.2)
+        if SkillFrame.Visible then
+            updateSkillUI()
+        end
+    end
+end)
